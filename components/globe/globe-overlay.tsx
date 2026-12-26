@@ -107,6 +107,19 @@ export default function GlobeOverlay({
             >
               <span
                 className={cn(
+                  'pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full border transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]',
+                  isActive ? 'size-5 border-highlight/80' : 'size-3 border-highlight/45',
+                )}
+                aria-hidden="true"
+              />
+              <span
+                className="pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2"
+                aria-hidden="true"
+              >
+                <span className="pin-pulse block size-2 rounded-full bg-highlight/80" />
+              </span>
+              <span
+                className={cn(
                   'pointer-events-none absolute bottom-[calc(100%-2px)] left-1/2 flex -translate-x-1/2 translate-y-1.5 flex-col items-center whitespace-nowrap rounded-xl border bg-surface/90 px-3 py-2 text-center opacity-0 shadow-[0_14px_40px_-14px_rgba(0,0,0,0.9)] backdrop-blur-md transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:translate-y-0 group-hover:opacity-100 group-focus-visible:translate-y-0 group-focus-visible:opacity-100',
                   isActive ? 'border-highlight/50' : 'border-foreground/15',
                   showLabel && 'translate-y-0 opacity-100',

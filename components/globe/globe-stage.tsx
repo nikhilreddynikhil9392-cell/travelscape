@@ -11,14 +11,12 @@ import {
   useState,
   type ReactNode,
 } from 'react'
-import { GLOBE_DESTINATIONS, ROUTABLE_DESTINATIONS } from '@/lib/globe-destinations'
+import { GLOBE_DESTINATIONS } from '@/lib/globe-destinations'
 import { cn } from '@/lib/utils'
 import type { GlobeProjectionMap, GlobeQuality } from './globe-canvas'
 import GlobeOverlay from './globe-overlay'
 
 const GlobeCanvas = dynamic(() => import('./globe-canvas'), { ssr: false })
-
-const AUTO_ROUTE_INTERVAL = 8000
 
 class GlobeErrorBoundary extends Component<
   { children: ReactNode; onError: () => void },
@@ -102,7 +100,6 @@ export default function GlobeStage({
   selectedSlug,
   onHighlight,
   onSelect,
-  onAutoSlug,
   scrollProgress,
 }: {
   activeSlug: string | null
@@ -110,7 +107,6 @@ export default function GlobeStage({
   selectedSlug: string | null
   onHighlight: (slug: string | null) => void
   onSelect: (slug: string | null) => void
-  onAutoSlug: (slug: string) => void
   scrollProgress?: MotionValue<number>
 }) {
   const [tier, setTier] = useState<GlobeQuality | 'fallback' | 'pending'>('pending')
@@ -118,7 +114,6 @@ export default function GlobeStage({
   const [ready, setReady] = useState(false)
   const [inView, setInView] = useState(true)
   const stageRef = useRef<HTMLDivElement>(null)
-  const autoIndex = useRef(0)
 
   const projectionsRef = useRef<GlobeProjectionMap>(
     Object.fromEntries(
@@ -178,20 +173,9 @@ export default function GlobeStage({
     const timeout = window.setTimeout(() => {
       setTier('fallback')
       setReady(false)
-    }, 12000)
+    }, 20000)
     return () => window.clearTimeout(timeout)
   }, [show3d, ready])
-
-  // Cycle the highlighted route while idle so the globe keeps telling a story.
-  useEffect(() => {
-    if (!show3d || !inView || selectedSlug || highlightSlug) return
-    onAutoSlug(ROUTABLE_DESTINATIONS[autoIndex.current].slug)
-    const timer = window.setInterval(() => {
-      autoIndex.current = (autoIndex.current + 1) % ROUTABLE_DESTINATIONS.length
-      onAutoSlug(ROUTABLE_DESTINATIONS[autoIndex.current].slug)
-    }, AUTO_ROUTE_INTERVAL)
-    return () => window.clearInterval(timer)
-  }, [show3d, inView, selectedSlug, highlightSlug, onAutoSlug])
 
   useEffect(() => {
     if (!selectedSlug) return
@@ -235,6 +219,7 @@ export default function GlobeStage({
           <GlobeErrorBoundary onError={handleFail}>
             <GlobeCanvas
               activeSlug={activeSlug}
+              selectedSlug={selectedSlug}
               quality={quality}
               active={inView}
               onReady={handleReady}

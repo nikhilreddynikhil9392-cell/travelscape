@@ -38,6 +38,48 @@ export const GLOBE_DESTINATIONS: GlobeDestination[] = [
   },
 ]
 
+export type GlobeRoute = {
+  id: string
+  from: { name: string; lat: number; lng: number }
+  to: { name: string; lat: number; lng: number }
+  /** Destination slugs that highlight this route when hovered or selected. */
+  destinations: string[]
+}
+
+/** The flight routes animated on the globe, in the order they are cycled. */
+export const GLOBE_ROUTES: GlobeRoute[] = [
+  {
+    id: 'hyderabad-dubai',
+    from: { name: 'Hyderabad', lat: 17.385, lng: 78.4867 },
+    to: { name: 'Dubai', lat: 25.2048, lng: 55.2708 },
+    destinations: ['india', 'middle-east', 'maldives'],
+  },
+  {
+    id: 'dubai-paris',
+    from: { name: 'Dubai', lat: 25.2048, lng: 55.2708 },
+    to: { name: 'Paris', lat: 48.8566, lng: 2.3522 },
+    destinations: ['europe', 'switzerland'],
+  },
+  {
+    id: 'singapore-tokyo',
+    from: { name: 'Singapore', lat: 1.3521, lng: 103.8198 },
+    to: { name: 'Tokyo', lat: 35.6762, lng: 139.6503 },
+    destinations: ['singapore', 'southeast-asia', 'japan'],
+  },
+  {
+    id: 'london-new-york',
+    from: { name: 'London', lat: 51.5072, lng: -0.1276 },
+    to: { name: 'New York', lat: 40.7128, lng: -74.006 },
+    destinations: [],
+  },
+  {
+    id: 'singapore-sydney',
+    from: { name: 'Singapore', lat: 1.3521, lng: 103.8198 },
+    to: { name: 'Sydney', lat: -33.8688, lng: 151.2093 },
+    destinations: ['australia'],
+  },
+]
+
 /** Routes that depart from the India hub and are highlighted on the globe. */
 export const ROUTABLE_DESTINATIONS = GLOBE_DESTINATIONS.filter(
   (destination) => destination.slug !== 'india',

@@ -3,21 +3,27 @@
 import { motion, useScroll, useTransform } from 'framer-motion'
 import { ArrowRight, Compass } from 'lucide-react'
 import Link from 'next/link'
-import { useRef, useState } from 'react'
+import { Fragment, useRef, useState } from 'react'
 import GlobeStage from '@/components/globe/globe-stage'
 import { DESTINATIONS } from '@/lib/destinations'
 import { usePrefersReducedMotion } from '@/lib/use-prefers-reduced-motion'
 import { cn } from '@/lib/utils'
 
 const EASE: [number, number, number, number] = [0.22, 1, 0.36, 1]
+const HEADING_WORDS = [
+  { word: 'Explore', line: 0 },
+  { word: 'the', line: 0 },
+  { word: 'World', line: 0 },
+  { word: 'Beyond', line: 1 },
+  { word: 'Boundaries', line: 1 },
+]
 
 export default function Hero() {
   const sectionRef = useRef<HTMLElement>(null)
   const reduceMotion = usePrefersReducedMotion()
   const [highlightSlug, setHighlightSlug] = useState<string | null>(null)
   const [selectedSlug, setSelectedSlug] = useState<string | null>(null)
-  const [autoSlug, setAutoSlug] = useState<string | null>(null)
-  const activeSlug = highlightSlug ?? selectedSlug ?? autoSlug
+  const activeSlug = highlightSlug ?? selectedSlug
 
   const { scrollYProgress } = useScroll({
     target: sectionRef,
@@ -70,7 +76,6 @@ export default function Hero() {
           selectedSlug={selectedSlug}
           onHighlight={setHighlightSlug}
           onSelect={setSelectedSlug}
-          onAutoSlug={setAutoSlug}
           scrollProgress={scrollYProgress}
         />
       </motion.div>
@@ -93,29 +98,63 @@ export default function Hero() {
         className="shell pointer-events-none relative z-10 flex min-h-[100svh] flex-col pb-10 pt-32 md:pb-14 lg:pt-36"
       >
         <div className="flex flex-1 flex-col justify-center py-6 md:py-10">
-          <motion.p {...enter(0.1)} className="eyebrow">
+          <motion.p {...enter(0.05)} className="eyebrow">
             <span className="size-1.5 rounded-full bg-highlight" aria-hidden="true" />
             TravelScape Holidays — Escape to Explore
           </motion.p>
 
-          <motion.h1
+          <h1
             id="hero-heading"
-            {...enter(0.2)}
             className="mt-7 max-w-[15ch] font-display text-[clamp(2.7rem,7.4vw,6.2rem)] font-medium leading-[0.94] tracking-[-0.035em] text-foreground"
           >
-            Explore the World Beyond Boundaries
-            <span className="text-highlight">.</span>
-          </motion.h1>
+            {HEADING_WORDS.map((item, index) => (
+              <Fragment key={item.word}>
+                {index > 0 && ' '}
+                <span className="inline-block overflow-hidden pb-[0.12em] -mb-[0.12em] align-top">
+                  <motion.span
+                    className="inline-block"
+                    initial={reduceMotion ? false : { y: '112%' }}
+                    animate={{ y: '0%' }}
+                    transition={
+                      reduceMotion
+                        ? { duration: 0 }
+                        : {
+                            duration: 0.95,
+                            delay: 0.16 + item.line * 0.16 + (index % 3) * 0.04,
+                            ease: EASE,
+                          }
+                    }
+                  >
+                    {item.word}
+                  </motion.span>
+                </span>
+              </Fragment>
+            ))}
+            <span className="inline-block overflow-hidden pb-[0.12em] -mb-[0.12em] align-top">
+              <motion.span
+                className="inline-block text-highlight origin-bottom"
+                initial={reduceMotion ? false : { scale: 0, opacity: 0 }}
+                animate={{ scale: 1, opacity: 1 }}
+                transition={
+                  reduceMotion
+                    ? { duration: 0 }
+                    : { delay: 0.68, duration: 0.5, ease: EASE }
+                }
+              >
+                .
+              </motion.span>
+            </span>
+          </h1>
 
           <motion.p
-            {...enter(0.34)}
+            {...enter(0.6)}
             className="mt-7 max-w-md text-base leading-relaxed text-muted-foreground sm:text-lg"
           >
             Discover extraordinary destinations. Let us craft your next journey.
           </motion.p>
 
           <motion.div
-            {...enter(0.46)}
+            {...enter(0.74)}
             className="pointer-events-auto mt-9 flex flex-wrap items-center gap-3"
           >
             <Link href="/destinations" className="btn btn-highlight">
@@ -130,7 +169,7 @@ export default function Hero() {
         </div>
 
         <motion.div
-          {...enter(0.62)}
+          {...enter(0.9)}
           className="mt-6 flex flex-col gap-6 sm:gap-8 lg:mt-10 lg:flex-row lg:items-end lg:justify-between"
         >
           <div className="hidden items-center gap-4 text-[10px] font-medium uppercase tracking-[0.28em] text-muted-foreground sm:flex">

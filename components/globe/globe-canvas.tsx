@@ -1,30 +1,46 @@
 'use client'
 
-import { OrbitControls } from '@react-three/drei'
 import { Canvas, useFrame, useLoader, useThree } from '@react-three/fiber'
 import type { MotionValue } from 'framer-motion'
-import { Suspense, useEffect, useMemo, useRef, type RefObject } from 'react'
+import {
+  Suspense,
+  useEffect,
+  useMemo,
+  useRef,
+  type RefObject,
+} from 'react'
 import * as THREE from 'three'
-import { HUB } from '@/lib/destinations'
-import { GLOBE_DESTINATIONS } from '@/lib/globe-destinations'
+import { GLOBE_DESTINATIONS, GLOBE_ROUTES, getGlobeDestination } from '@/lib/globe-destinations'
 
 export type GlobeQuality = 'high' | 'medium'
 export type GlobeMarkerProjection = { x: number; y: number; visibility: number }
 export type GlobeProjectionMap = Record<string, GlobeMarkerProjection>
 
 const SURFACE_RADIUS = 1.004
-const CLOUD_RADIUS = 1.016
+const CLOUD_RADIUS = 1.018
 const BASE_DISTANCE = 4.35
-const SPIN_SPEED = 0.06
-const CLOUD_DRIFT = 0.024
-const FLIGHT_SPEED = 0.13
+const EARTH_SPIN = 0.11
+const CLOUD_NEAR_SPIN = 0.175
+const CLOUD_FAR_SPIN = 0.12
+const ROUTE_CYCLE = 6.5
 const TILT = THREE.MathUtils.degToRad(-15)
 const INITIAL_LNG = 78
 const INITIAL_SPIN = -THREE.MathUtils.degToRad(90 + INITIAL_LNG)
+const CAMERA_BASE_POLAR = Math.PI / 2 - 0.014
+const CAMERA_FOCUS_POLAR_MIN = 0.7
+const CAMERA_FOCUS_POLAR_MAX = 2.42
 
 const ACCENT = '#258bff'
 const HIGHLIGHT = '#ff8a2b'
 const SUN_POSITION = new THREE.Vector3(2.1, 1.25, 6.2).normalize()
+
+type GlobeRouteEntry = {
+  id: string
+  from: string
+  to: string
+  destinations: string[]
+  curve: THREE.CatmullRomCurve3
+}
 
 function latLngToVector3(lat: number, lng: number, radius = 1) {
   const phi = THREE.MathUtils.degToRad(90 - lat)
@@ -36,15 +52,19 @@ function latLngToVector3(lat: number, lng: number, radius = 1) {
   )
 }
 
-function buildRouteCurve(destination: { lat: number; lng: number }) {
-  const start = latLngToVector3(HUB.lat, HUB.lng, SURFACE_RADIUS).normalize()
-  const end = latLngToVector3(destination.lat, destination.lng, SURFACE_RADIUS).normalize()
+function buildRouteCurve(
+  from: { lat: number; lng: number },
+  to: { lat: number; lng: number },
+) {
+  const start = latLngToVector3(from.lat, from.lng, SURFACE_RADIUS).normalize()
+  const end = latLngToVector3(to.lat, to.lng, SURFACE_RADIUS).normalize()
   const arcAngle = start.angleTo(end)
-  const peak = 0.085 + (arcAngle / Math.PI) * 0.23
+  // The longer the hop, the higher the arc climbs above the surface.
+  const peak = 0.045 + (arcAngle / Math.PI) * 0.17
   const rotation = new THREE.Quaternion().setFromUnitVectors(start, end)
   const identity = new THREE.Quaternion()
   const points: THREE.Vector3[] = []
-  const steps = 56
+  const steps = 64
 
   for (let index = 0; index <= steps; index += 1) {
     const t = index / steps
@@ -57,16 +77,13 @@ function buildRouteCurve(destination: { lat: number; lng: number }) {
   return new THREE.CatmullRomCurve3(points)
 }
 
-type Route = { slug: string; curve: THREE.CatmullRomCurve3 }
-
-const ROUTES: Route[] = GLOBE_DESTINATIONS.filter(
-  (destination) => destination.slug !== 'india',
-).map((destination) => ({
-  slug: destination.slug,
-  curve: buildRouteCurve(destination),
+const ROUTES: GlobeRouteEntry[] = GLOBE_ROUTES.map((route) => ({
+  id: route.id,
+  from: route.from.name,
+  to: route.to.name,
+  destinations: route.destinations,
+  curve: buildRouteCurve(route.from, route.to),
 }))
-
-const DEFAULT_ROUTE = ROUTES.find((route) => route.slug === 'middle-east') ?? ROUTES[0]
 
 const EARTH_VERTEX = `
   varying vec2 vUv;
@@ -113,7 +130,6 @@ const EARTH_FRAGMENT = `
 
     float diffuse = uAmbient + (1.0 - uAmbient) * smoothstep(-0.1, 0.72, sunFacing);
     vec3 lit = dayColor * diffuse * (1.0 - cloudShadow * 0.3);
-    // Atmospheric scattering lifts the deep ocean tones back toward blue.
     lit += vec3(0.014, 0.045, 0.12) * oceanMask * (0.45 + 0.55 * smoothstep(-0.2, 0.5, sunFacing));
 
     float dusk = smoothstep(-0.08, 0.16, sunFacing) * (1.0 - smoothstep(0.2, 0.52, sunFacing));
@@ -121,7 +137,7 @@ const EARTH_FRAGMENT = `
 
     vec3 halfDir = normalize(sunDir + viewDir);
     float specBase = max(dot(normal, halfDir), 0.0);
-    float glint = (pow(specBase, 56.0) * 0.55 + pow(specBase, 8.0) * 0.05) * oceanMask;
+    float glint = pow(specBase, 600.0) * 0.3 * oceanMask;
     glint *= smoothstep(0.0, 0.22, sunFacing);
 
     float rim = pow(1.0 - max(dot(normal, viewDir), 0.0), 3.2);
@@ -136,6 +152,17 @@ const EARTH_FRAGMENT = `
     gl_FragColor = vec4(color, 1.0);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
+  }
+`
+
+const CLOUD_VERTEX = `
+  varying vec2 vUv;
+  varying vec3 vWorldNormal;
+
+  void main() {
+    vUv = uv;
+    vWorldNormal = normalize(mat3(modelMatrix) * normal);
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
   }
 `
 
@@ -162,17 +189,6 @@ const CLOUD_FRAGMENT = `
   }
 `
 
-const CLOUD_VERTEX = `
-  varying vec2 vUv;
-  varying vec3 vWorldNormal;
-
-  void main() {
-    vUv = uv;
-    vWorldNormal = normalize(mat3(modelMatrix) * normal);
-    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-  }
-`
-
 const ROUTE_VERTEX = `
   varying vec2 vUv;
   void main() {
@@ -188,6 +204,7 @@ const ROUTE_FRAGMENT = `
   uniform float uSeed;
   uniform float uActive;
   uniform float uReveal;
+  uniform float uFade;
   uniform float uSpeed;
   varying vec2 vUv;
 
@@ -195,19 +212,19 @@ const ROUTE_FRAGMENT = `
     if (vUv.x > uReveal) discard;
     float x = vUv.x;
 
-    float speed = mix(0.11, 0.2, uActive) * uSpeed;
+    float speed = mix(0.085, 0.16, uActive) * uSpeed;
     float head = fract(uTime * speed + uSeed);
     float behind = fract(head - x);
-    float tail = smoothstep(0.34, 0.0, behind);
-    float core = smoothstep(0.022, 0.0, behind);
+    float tail = smoothstep(0.32, 0.0, behind);
+    float core = smoothstep(0.02, 0.0, behind);
 
-    float dashPhase = fract(x * 26.0 - uTime * 0.5 + uSeed * 3.0);
+    float dashPhase = fract(x * 30.0 - uTime * 0.35 + uSeed * 3.0);
     float dash = smoothstep(0.38, 0.52, dashPhase) * (1.0 - smoothstep(0.78, 0.92, dashPhase));
 
-    float strength = 0.32 + dash * 0.34 + tail * 1.1 + core * 1.5;
+    float strength = 0.3 + dash * 0.32 + tail * 1.1 + core * 1.7;
     vec3 color = mix(uBaseColor, uActiveColor, uActive);
-    float alpha = strength * (0.5 + uActive * 0.5);
-    gl_FragColor = vec4(color * (1.0 + tail * 1.3 + core * 2.0), alpha);
+    float alpha = strength * (0.42 + uActive * 0.58) * uFade;
+    gl_FragColor = vec4(color * (1.0 + tail * 1.2 + core * 1.8), alpha);
   }
 `
 
@@ -258,19 +275,7 @@ const ATMOSPHERE_FRAGMENT = `
 
   void main() {
     float intensity = pow(max(uOffset - dot(vNormal, vec3(0.0, 0.0, 1.0)), 0.0), 3.2);
-    gl_FragColor = vec4(uColor * intensity * uStrength, 1.0);
-  }
-`
-
-const RIM_FRAGMENT = `
-  uniform vec3 uColor;
-  varying vec3 vNormal;
-  varying vec3 vViewPosition;
-
-  void main() {
-    vec3 viewDir = normalize(-vViewPosition);
-    float fresnel = pow(1.0 - max(dot(normalize(vNormal), viewDir), 0.0), 3.8);
-    gl_FragColor = vec4(uColor * fresnel * 0.45, fresnel * 0.3);
+    gl_FragColor = vec4(uColor * intensity * uStrength, 0.0);
   }
 `
 
@@ -284,6 +289,32 @@ const RIM_VERTEX = `
     gl_Position = projectionMatrix * mvPosition;
   }
 `
+
+const RIM_FRAGMENT = `
+  uniform vec3 uColor;
+  varying vec3 vNormal;
+  varying vec3 vViewPosition;
+
+  void main() {
+    vec3 viewDir = normalize(-vViewPosition);
+    float fresnel = pow(1.0 - max(dot(normalize(vNormal), viewDir), 0.0), 3.8);
+    gl_FragColor = vec4(uColor * fresnel * 0.5, 0.0);
+  }
+`
+
+// Additive glow materials use custom blending that leaves the canvas alpha
+// untouched, so the transparent canvas never paints a hard disc over the page.
+const GLOW_BLEND = {
+  transparent: true,
+  depthWrite: false,
+  toneMapped: false,
+  blending: THREE.CustomBlending,
+  blendEquation: THREE.AddEquation,
+  blendSrc: THREE.OneFactor,
+  blendDst: THREE.OneFactor,
+  blendSrcAlpha: THREE.ZeroFactor,
+  blendDstAlpha: THREE.OneFactor,
+} as const
 
 function createGlowTexture() {
   const size = 128
@@ -310,6 +341,17 @@ function createGlowTexture() {
   const texture = new THREE.CanvasTexture(canvas)
   texture.colorSpace = THREE.SRGBColorSpace
   return texture
+}
+
+function shortestAngle(from: number, to: number) {
+  let delta = (to - from) % (Math.PI * 2)
+  if (delta > Math.PI) delta -= Math.PI * 2
+  if (delta < -Math.PI) delta += Math.PI * 2
+  return delta
+}
+
+function scrollFadeValue(progress: number) {
+  return 1 - THREE.MathUtils.smoothstep(progress, 0.03, 0.42)
 }
 
 function SceneReady({ onReady }: { onReady?: () => void }) {
@@ -389,7 +431,7 @@ function GlobeSurface({
           uSunDirection: { value: sunDirection },
           uLitColor: { value: new THREE.Color('#ffffff') },
           uShadowColor: { value: new THREE.Color('#2c4370') },
-          uOpacity: { value: 0.62 },
+          uOpacity: { value: 0.66 },
         },
         transparent: true,
         depthWrite: false,
@@ -407,7 +449,7 @@ function GlobeSurface({
           uSunDirection: { value: sunDirection },
           uLitColor: { value: new THREE.Color('#ffffff') },
           uShadowColor: { value: new THREE.Color('#39507e') },
-          uOpacity: { value: 0.26 },
+          uOpacity: { value: 0.28 },
         },
         transparent: true,
         depthWrite: false,
@@ -415,7 +457,7 @@ function GlobeSurface({
     [cloudsMap, sunDirection],
   )
 
-  const segments = quality === 'high' ? 96 : 64
+  const segments = quality === 'high' ? 128 : 64
 
   return (
     <>
@@ -450,20 +492,17 @@ function AtmosphereHalo() {
         fragmentShader: ATMOSPHERE_FRAGMENT,
         uniforms: {
           uColor: { value: new THREE.Color('#2f7dff') },
-          uStrength: { value: 0.42 },
-          uOffset: { value: 0.6 },
+          uStrength: { value: 0.5 },
+          uOffset: { value: 0.62 },
         },
-        blending: THREE.AdditiveBlending,
         side: THREE.BackSide,
-        transparent: true,
-        depthWrite: false,
-        toneMapped: false,
+        ...GLOW_BLEND,
       }),
     [],
   )
 
   return (
-    <mesh scale={1.1} renderOrder={1}>
+    <mesh scale={1.12} renderOrder={1}>
       <sphereGeometry args={[1, 64, 64]} />
       <primitive object={material} attach="material" />
     </mesh>
@@ -477,10 +516,7 @@ function AtmosphereRim() {
         vertexShader: RIM_VERTEX,
         fragmentShader: RIM_FRAGMENT,
         uniforms: { uColor: { value: new THREE.Color('#4d9bff') } },
-        blending: THREE.AdditiveBlending,
-        transparent: true,
-        depthWrite: false,
-        toneMapped: false,
+        ...GLOW_BLEND,
       }),
     [],
   )
@@ -523,7 +559,7 @@ function Starfield({ count }: { count: number }) {
       colors[index * 3 + 1] = color.g * brightness
       colors[index * 3 + 2] = color.b * brightness
 
-      sizes[index] = 0.7 + Math.random() * 2
+      sizes[index] = 0.8 + Math.random() * 2.1
       phases[index] = Math.random() * Math.PI * 2
     }
 
@@ -539,7 +575,7 @@ function Starfield({ count }: { count: number }) {
     const dt = Math.min(delta, 0.05)
     const points = pointsRef.current
     if (points) {
-      points.rotation.y += dt * 0.0045
+      points.rotation.y += dt * 0.006
       points.rotation.x = THREE.MathUtils.damp(points.rotation.x, state.pointer.y * 0.035, 1.6, dt)
     }
     if (materialRef.current) {
@@ -630,19 +666,43 @@ function SpaceDust({ count, glowTexture }: { count: number; glowTexture: THREE.T
   )
 }
 
-function BackdropGlow({ glowTexture }: { glowTexture: THREE.Texture }) {
+function Nebula({ glowTexture }: { glowTexture: THREE.Texture }) {
   return (
-    <sprite position={[0.5, 0.3, -2.6]} scale={[7.6, 7.6, 1]}>
-      <spriteMaterial
-        map={glowTexture}
-        color="#1a52ff"
-        transparent
-        opacity={0.26}
-        depthWrite={false}
-        blending={THREE.AdditiveBlending}
-        toneMapped={false}
-      />
-    </sprite>
+    <>
+      <sprite position={[-2.6, 1.1, -5]} scale={[11, 11, 1]}>
+        <spriteMaterial
+          map={glowTexture}
+          color="#1b47ff"
+          transparent
+          opacity={0.16}
+          depthWrite={false}
+          blending={THREE.AdditiveBlending}
+          toneMapped={false}
+        />
+      </sprite>
+      <sprite position={[3.2, -1.4, -6]} scale={[10, 10, 1]}>
+        <spriteMaterial
+          map={glowTexture}
+          color="#2f8bff"
+          transparent
+          opacity={0.12}
+          depthWrite={false}
+          blending={THREE.AdditiveBlending}
+          toneMapped={false}
+        />
+      </sprite>
+      <sprite position={[0.6, 0.3, -3]} scale={[7.6, 7.6, 1]}>
+        <spriteMaterial
+          map={glowTexture}
+          color="#1a52ff"
+          transparent
+          opacity={0.22}
+          depthWrite={false}
+          blending={THREE.AdditiveBlending}
+          toneMapped={false}
+        />
+      </sprite>
+    </>
   )
 }
 
@@ -681,20 +741,20 @@ function Marker({
     const elapsed = clock.elapsedTime
     const emphasis = active ? 1.95 : 1
 
-    const primary = (elapsed * 0.38 + phase) % 1
+    const primary = (elapsed * 0.4 + phase) % 1
     if (ringRef.current) {
-      ringRef.current.scale.setScalar(1 + primary * 2.2 * emphasis)
+      ringRef.current.scale.setScalar(1 + primary * 2.3 * emphasis)
     }
     if (ringMaterialRef.current) {
-      ringMaterialRef.current.opacity = (1 - primary) * (active ? 0.85 : 0.5)
+      ringMaterialRef.current.opacity = (1 - primary) * (active ? 0.9 : 0.55)
     }
 
-    const secondary = (elapsed * 0.38 + phase + 0.5) % 1
+    const secondary = (elapsed * 0.4 + phase + 0.5) % 1
     if (haloRef.current) {
-      haloRef.current.scale.setScalar(1 + secondary * 2.2 * emphasis)
+      haloRef.current.scale.setScalar(1 + secondary * 2.3 * emphasis)
     }
     if (haloMaterialRef.current) {
-      haloMaterialRef.current.opacity = (1 - secondary) * (active ? 0.5 : 0.28)
+      haloMaterialRef.current.opacity = (1 - secondary) * (active ? 0.55 : 0.3)
     }
 
     if (dotRef.current) {
@@ -702,19 +762,19 @@ function Marker({
       dotRef.current.scale.setScalar(next)
     }
     if (glowRef.current) {
-      const next = THREE.MathUtils.damp(glowRef.current.scale.x, active ? 0.17 : 0.09, 5, dt)
+      const next = THREE.MathUtils.damp(glowRef.current.scale.x, active ? 0.17 : 0.095, 5, dt)
       glowRef.current.scale.set(next, next, 1)
     }
   })
 
   return (
     <group position={position} quaternion={quaternion}>
-      <sprite ref={glowRef} scale={[0.09, 0.09, 1]} position={[0, 0, 0.012]}>
+      <sprite ref={glowRef} scale={[0.095, 0.095, 1]} position={[0, 0, 0.012]}>
         <spriteMaterial
           map={glowTexture}
           color={active ? '#ffb066' : '#6fb3ff'}
           transparent
-          opacity={active ? 0.92 : 0.65}
+          opacity={active ? 0.95 : 0.7}
           blending={THREE.AdditiveBlending}
           depthWrite={false}
           toneMapped={false}
@@ -722,7 +782,7 @@ function Marker({
       </sprite>
 
       <mesh ref={dotRef}>
-        <sphereGeometry args={[0.011, 14, 14]} />
+        <sphereGeometry args={[0.0115, 14, 14]} />
         <meshBasicMaterial color={active ? '#fff1e2' : '#ffd6ae'} toneMapped={false} />
       </mesh>
 
@@ -738,7 +798,7 @@ function Marker({
       </mesh>
 
       <mesh ref={ringRef} position={[0, 0, 0.003]}>
-        <ringGeometry args={[0.016, 0.022, 40]} />
+        <ringGeometry args={[0.017, 0.024, 40]} />
         <meshBasicMaterial
           ref={ringMaterialRef}
           color={HIGHLIGHT}
@@ -752,7 +812,7 @@ function Marker({
       </mesh>
 
       <mesh ref={haloRef} position={[0, 0, 0.002]}>
-        <ringGeometry args={[0.026, 0.031, 40]} />
+        <ringGeometry args={[0.028, 0.034, 40]} />
         <meshBasicMaterial
           ref={haloMaterialRef}
           color={ACCENT}
@@ -767,7 +827,7 @@ function Marker({
 
       {active && (
         <mesh position={[0, 0, 0.004]}>
-          <ringGeometry args={[0.036, 0.041, 48]} />
+          <ringGeometry args={[0.038, 0.044, 48]} />
           <meshBasicMaterial
             color={HIGHLIGHT}
             transparent
@@ -786,13 +846,17 @@ function Marker({
 function RoutePulse({
   curve,
   seed,
-  active,
+  index,
+  activeRouteRef,
   glowTexture,
+  scrollProgress,
 }: {
   curve: THREE.CatmullRomCurve3
   seed: number
-  active: boolean
+  index: number
+  activeRouteRef: RefObject<number>
   glowTexture: THREE.Texture
+  scrollProgress?: MotionValue<number>
 }) {
   const spriteRef = useRef<THREE.Sprite>(null)
   const position = useMemo(() => new THREE.Vector3(), [])
@@ -803,21 +867,30 @@ function RoutePulse({
     const sprite = spriteRef.current
     if (!sprite) return
     const dt = Math.min(delta, 0.05)
-    const speed = active ? 0.165 : 0.085
+    const active = activeRouteRef.current === index
+    const progress = THREE.MathUtils.clamp(scrollProgress?.get() ?? 0, 0, 1)
+    const fade = scrollFadeValue(progress)
+    const speed = active ? 0.19 : 0.1
     const t = (clock.elapsedTime * speed + seed) % 1
     curve.getPointAt(t, position)
     sprite.position.copy(position)
 
-    const nextScale = THREE.MathUtils.damp(sprite.scale.x, active ? 0.11 : 0.068, 4, dt)
-    sprite.scale.set(nextScale, nextScale, 1)
+    const nextScale =
+      THREE.MathUtils.damp(sprite.scale.x, (active ? 0.12 : 0.075) * fade, 4, dt) || 0.0001
+    sprite.scale.set(Math.max(nextScale, 0.0001), Math.max(nextScale, 0.0001), 1)
 
     const material = sprite.material as THREE.SpriteMaterial
     material.color.lerp(active ? hotColor : coolColor, Math.min(1, dt * 5))
-    material.opacity = THREE.MathUtils.damp(material.opacity, active ? 0.9 : 0.55, 4, dt)
+    material.opacity = THREE.MathUtils.damp(
+      material.opacity,
+      (active ? 0.95 : 0.62) * fade,
+      4,
+      dt,
+    )
   })
 
   return (
-    <sprite ref={spriteRef} scale={[0.068, 0.068, 1]}>
+    <sprite ref={spriteRef} scale={[0.075, 0.075, 1]}>
       <spriteMaterial
         map={glowTexture}
         color="#7dbdff"
@@ -835,20 +908,25 @@ function Routes({
   activeSlug,
   quality,
   glowTexture,
+  activeRouteRef,
+  scrollProgress,
 }: {
   activeSlug: string | null
   quality: GlobeQuality
   glowTexture: THREE.Texture
+  activeRouteRef: RefObject<number>
+  scrollProgress?: MotionValue<number>
 }) {
   const routes = useMemo(
     () =>
       ROUTES.map((route, index) => ({
-        slug: route.slug,
+        id: route.id,
+        destinations: route.destinations,
         curve: route.curve,
         geometry: new THREE.TubeGeometry(
           route.curve,
-          quality === 'high' ? 150 : 96,
-          0.005,
+          quality === 'high' ? 160 : 96,
+          0.0048,
           6,
           false,
         ),
@@ -862,7 +940,8 @@ function Routes({
             uSeed: { value: (index / ROUTES.length) * 0.83 + 0.08 },
             uActive: { value: 0 },
             uReveal: { value: 0 },
-            uSpeed: { value: 0.75 + (index % 3) * 0.16 },
+            uFade: { value: 1 },
+            uSpeed: { value: 0.78 + (index % 3) * 0.16 },
           },
           transparent: true,
           depthWrite: false,
@@ -873,17 +952,37 @@ function Routes({
     [quality],
   )
 
+  const mappedIndex = useMemo(
+    () =>
+      activeSlug
+        ? ROUTES.findIndex((route) => route.destinations.includes(activeSlug))
+        : -1,
+    [activeSlug],
+  )
+
   useFrame(({ clock }, delta) => {
     const dt = Math.min(delta, 0.05)
     const elapsed = clock.elapsedTime
+    const progress = THREE.MathUtils.clamp(scrollProgress?.get() ?? 0, 0, 1)
+    const fade = scrollFadeValue(progress)
+    const autoIndex = Math.floor(elapsed / ROUTE_CYCLE) % ROUTES.length
+    const activeIndex = mappedIndex >= 0 ? mappedIndex : autoIndex
+    activeRouteRef.current = activeIndex
+
     routes.forEach((route, index) => {
-      const active = route.slug === activeSlug
-      const reveal = THREE.MathUtils.clamp((elapsed - 0.35 - index * 0.16) / 1.7, 0, 1)
+      const active = index === activeIndex
+      const reveal = THREE.MathUtils.clamp((elapsed - 0.35 - index * 0.3) / 1.7, 0, 1)
       const eased = 1 - Math.pow(1 - reveal, 3)
       const uniforms = route.material.uniforms
       uniforms.uTime.value = elapsed
       uniforms.uReveal.value = eased
-      uniforms.uActive.value = THREE.MathUtils.damp(uniforms.uActive.value, active ? 1 : 0, 3.5, dt)
+      uniforms.uFade.value = fade
+      uniforms.uActive.value = THREE.MathUtils.damp(
+        uniforms.uActive.value,
+        active ? 1 : 0,
+        3.2,
+        dt,
+      )
     })
   })
 
@@ -891,7 +990,7 @@ function Routes({
     <group>
       {routes.map((route) => (
         <mesh
-          key={route.slug}
+          key={route.id}
           geometry={route.geometry}
           material={route.material}
           renderOrder={5}
@@ -899,11 +998,13 @@ function Routes({
       ))}
       {routes.map((route, index) => (
         <RoutePulse
-          key={`pulse-${route.slug}`}
+          key={`pulse-${route.id}`}
           curve={route.curve}
           seed={index * 0.17 + 0.05}
-          active={route.slug === activeSlug}
+          index={index}
+          activeRouteRef={activeRouteRef}
           glowTexture={glowTexture}
+          scrollProgress={scrollProgress}
         />
       ))}
     </group>
@@ -939,100 +1040,148 @@ function createPlaneGeometry() {
   return geometry
 }
 
-function Flight({
-  activeSlug,
+function Flights({
   glowTexture,
+  activeRouteRef,
+  scrollProgress,
 }: {
-  activeSlug: string | null
   glowTexture: THREE.Texture
+  activeRouteRef: RefObject<number>
+  scrollProgress?: MotionValue<number>
 }) {
-  const groupRef = useRef<THREE.Group>(null)
-  const routeRef = useRef<Route>(DEFAULT_ROUTE)
-  const pendingRef = useRef<Route | null>(null)
-  const progressRef = useRef(0)
-  const fadeRef = useRef(1)
-
+  const groupRefs = useRef<(THREE.Group | null)[]>([])
   const geometry = useMemo(createPlaneGeometry, [])
-  const position = useMemo(() => new THREE.Vector3(), [])
-  const tangent = useMemo(() => new THREE.Vector3(), [])
-  const forward = useMemo(() => new THREE.Vector3(), [])
-  const up = useMemo(() => new THREE.Vector3(), [])
-  const right = useMemo(() => new THREE.Vector3(), [])
-  const basis = useMemo(() => new THREE.Matrix4(), [])
 
-  useEffect(() => {
-    if (!activeSlug) return
-    const next = ROUTES.find((route) => route.slug === activeSlug)
-    if (!next || next === routeRef.current) return
-    pendingRef.current = next
-  }, [activeSlug])
+  const planes = useMemo(() => {
+    const coolColor = new THREE.Color('#dbe9ff')
+    const hotColor = new THREE.Color('#ffe3c4')
+    const coolEmissive = new THREE.Color('#3f7fe0')
+    const hotEmissive = new THREE.Color('#ff8a2b')
 
-  useFrame((_, delta) => {
-    const group = groupRef.current
-    if (!group) return
+    return ROUTES.map((route) =>
+      new THREE.MeshStandardMaterial({
+        color: coolColor.clone(),
+        emissive: coolEmissive.clone(),
+        emissiveIntensity: 0.45,
+        roughness: 0.4,
+        metalness: 0.2,
+      }),
+    ).map((material, index) => ({
+      route: ROUTES[index],
+      index,
+      material,
+      colors: { coolColor, hotColor, coolEmissive, hotEmissive },
+      glowMaterial: new THREE.SpriteMaterial({
+        map: glowTexture,
+        color: '#7dbdff',
+        transparent: true,
+        opacity: 0.7,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        toneMapped: false,
+      }),
+    }))
+  }, [glowTexture])
+
+  const temps = useMemo(
+    () => ({
+      position: new THREE.Vector3(),
+      tangent: new THREE.Vector3(),
+      forward: new THREE.Vector3(),
+      up: new THREE.Vector3(),
+      right: new THREE.Vector3(),
+      basis: new THREE.Matrix4(),
+      coolGlow: new THREE.Color('#7dbdff'),
+      hotGlow: new THREE.Color('#ffb066'),
+      scale: new Float32Array(ROUTES.length).fill(0.8),
+    }),
+    [],
+  )
+
+  useFrame(({ clock }, delta) => {
     const dt = Math.min(delta, 0.05)
-    const pending = pendingRef.current
+    const elapsed = clock.elapsedTime
+    const progress = THREE.MathUtils.clamp(scrollProgress?.get() ?? 0, 0, 1)
+    const fade = scrollFadeValue(progress)
+    const activeIndex = activeRouteRef.current
 
-    if (pending) {
-      fadeRef.current = THREE.MathUtils.damp(fadeRef.current, 0, 9, dt)
-      if (fadeRef.current < 0.05) {
-        routeRef.current = pending
-        pendingRef.current = null
-        progressRef.current = 0
-      }
-    } else if (progressRef.current >= 1) {
-      fadeRef.current = THREE.MathUtils.damp(fadeRef.current, 0, 9, dt)
-      if (fadeRef.current < 0.05) progressRef.current = 0
-    } else {
-      progressRef.current = Math.min(progressRef.current + dt * FLIGHT_SPEED, 1)
-      fadeRef.current = THREE.MathUtils.damp(fadeRef.current, 1, 6, dt)
-    }
+    planes.forEach((plane, index) => {
+      const group = groupRefs.current[index]
+      if (!group) return
+      const active = index === activeIndex
+      const curve = plane.route.curve
 
-    const t = THREE.MathUtils.clamp(progressRef.current, 0, 1)
-    const curve = routeRef.current.curve
-    curve.getPointAt(t, position)
-    curve.getTangentAt(t, tangent).normalize()
+      const speed = active ? 0.115 : 0.062
+      const offset = active ? 0.36 : index * 0.21 + 0.08
+      const t = (elapsed * speed + offset) % 1
+      const edge = THREE.MathUtils.smoothstep(t, 0, 0.05) * (1 - THREE.MathUtils.smoothstep(t, 0.93, 1))
 
-    forward.copy(tangent)
-    up.copy(position).normalize()
-    right.crossVectors(forward, up)
-    if (right.lengthSq() < 1e-6) right.set(1, 0, 0)
-    right.normalize()
-    up.crossVectors(right, forward).normalize()
-    basis.makeBasis(right, forward, up)
+      curve.getPointAt(t, temps.position)
+      curve.getTangentAt(t, temps.tangent).normalize()
 
-    group.position.copy(position)
-    group.quaternion.setFromRotationMatrix(basis)
-    const scale = Math.max(fadeRef.current, 0.0001) * 1.05
-    group.scale.setScalar(scale)
+      temps.forward.copy(temps.tangent)
+      temps.up.copy(temps.position).normalize()
+      temps.right.crossVectors(temps.forward, temps.up)
+      if (temps.right.lengthSq() < 1e-6) temps.right.set(1, 0, 0)
+      temps.right.normalize()
+      temps.up.crossVectors(temps.right, temps.forward).normalize()
+      temps.basis.makeBasis(temps.right, temps.forward, temps.up)
+
+      group.position.copy(temps.position)
+      group.quaternion.setFromRotationMatrix(temps.basis)
+
+      const targetScale = (active ? 1.25 : 0.85) * edge * fade
+      const nextScale = THREE.MathUtils.damp(temps.scale[index], targetScale, 6, dt)
+      temps.scale[index] = nextScale
+      group.scale.setScalar(Math.max(nextScale, 0.0001))
+
+      const blend = Math.min(1, dt * 4)
+      plane.material.color.lerp(active ? plane.colors.hotColor : plane.colors.coolColor, blend)
+      plane.material.emissive.lerp(
+        active ? plane.colors.hotEmissive : plane.colors.coolEmissive,
+        blend,
+      )
+      plane.material.emissiveIntensity = THREE.MathUtils.damp(
+        plane.material.emissiveIntensity,
+        active ? 0.95 : 0.4,
+        4,
+        dt,
+      )
+      plane.glowMaterial.color.lerp(active ? temps.hotGlow : temps.coolGlow, blend)
+      plane.glowMaterial.opacity = THREE.MathUtils.damp(
+        plane.glowMaterial.opacity,
+        (active ? 0.95 : 0.55) * edge * fade,
+        4,
+        dt,
+      )
+    })
   })
 
   return (
-    <group ref={groupRef}>
-      <mesh geometry={geometry}>
-        <meshBasicMaterial color="#f4f8ff" toneMapped={false} side={THREE.DoubleSide} />
-      </mesh>
-      <sprite scale={[0.16, 0.16, 1]} position={[0, 0.01, 0]}>
-        <spriteMaterial
-          map={glowTexture}
-          color="#ffb066"
-          transparent
-          opacity={0.85}
-          blending={THREE.AdditiveBlending}
-          depthWrite={false}
-          toneMapped={false}
-        />
-      </sprite>
-    </group>
+    <>
+      {planes.map((plane) => (
+        <group
+          key={plane.route.id}
+          ref={(node) => {
+            groupRefs.current[plane.index] = node
+          }}
+        >
+          <mesh geometry={geometry} material={plane.material} />
+          <sprite material={plane.glowMaterial} scale={[0.15, 0.15, 1]} position={[0, 0, -0.01]} />
+        </group>
+      ))}
+    </>
   )
 }
 
 function MarkerProjector({
   spinRef,
   projectionsRef,
+  scrollProgress,
 }: {
   spinRef: RefObject<THREE.Group | null>
   projectionsRef: RefObject<GlobeProjectionMap>
+  scrollProgress?: MotionValue<number>
 }) {
   const local = useMemo(
     () =>
@@ -1050,12 +1199,15 @@ function MarkerProjector({
     const spin = spinRef.current
     if (!spin) return
     spin.updateWorldMatrix(true, false)
+    const progress = THREE.MathUtils.clamp(scrollProgress?.get() ?? 0, 0, 1)
+    const scrollFade = scrollFadeValue(progress)
 
     for (const item of local) {
       world.copy(item.position).applyMatrix4(spin.matrixWorld)
       normal.copy(world).normalize()
       toCamera.copy(camera.position).sub(world).normalize()
-      const visibility = THREE.MathUtils.smoothstep(normal.dot(toCamera), 0.04, 0.3)
+      const visibility =
+        THREE.MathUtils.smoothstep(normal.dot(toCamera), 0.04, 0.3) * scrollFade
       const projected = world.project(camera)
       const entry = projectionsRef.current[item.slug]
       if (!entry) continue
@@ -1068,86 +1220,139 @@ function MarkerProjector({
   return null
 }
 
+function CameraRig({
+  spinRef,
+  selectedSlug,
+  scrollProgress,
+}: {
+  spinRef: RefObject<THREE.Group | null>
+  selectedSlug: string | null
+  scrollProgress?: MotionValue<number>
+}) {
+  const camera = useThree((state) => state.camera)
+  const azimuth = useRef(0)
+  const polar = useRef(CAMERA_BASE_POLAR)
+  const distance = useRef(BASE_DISTANCE)
+  const orbitPhase = useRef(0)
+
+  const focusLocal = useMemo(() => {
+    const destination = getGlobeDestination(selectedSlug)
+    return destination ? latLngToVector3(destination.lat, destination.lng, 1) : null
+  }, [selectedSlug])
+  const focusWorld = useMemo(() => new THREE.Vector3(), [])
+
+  useFrame((state, delta) => {
+    const dt = Math.min(delta, 0.05)
+    const elapsed = state.clock.elapsedTime
+    const progress = THREE.MathUtils.clamp(scrollProgress?.get() ?? 0, 0, 1)
+
+    let targetAzimuth: number
+    let targetPolar: number
+    let targetDistance: number
+
+    const spin = spinRef.current
+    if (focusLocal && spin) {
+      // Glide the camera around to face the chosen destination while it is tracked.
+      spin.updateWorldMatrix(true, false)
+      focusWorld.copy(focusLocal).applyMatrix4(spin.matrixWorld).normalize()
+      targetAzimuth = Math.atan2(focusWorld.x, focusWorld.z) + state.pointer.x * 0.02
+      targetPolar = THREE.MathUtils.clamp(
+        Math.acos(THREE.MathUtils.clamp(focusWorld.y, -1, 1)),
+        CAMERA_FOCUS_POLAR_MIN,
+        CAMERA_FOCUS_POLAR_MAX,
+      )
+      targetDistance = BASE_DISTANCE - 0.62
+    } else {
+      orbitPhase.current += dt * 0.035
+      targetAzimuth = orbitPhase.current + state.pointer.x * 0.09
+      targetPolar =
+        CAMERA_BASE_POLAR +
+        Math.sin(elapsed * 0.12) * 0.02 +
+        state.pointer.y * 0.05
+      targetDistance = BASE_DISTANCE + progress * 1.75
+    }
+
+    const ease = 1 - Math.exp(-2.1 * dt)
+    azimuth.current += shortestAngle(azimuth.current, targetAzimuth) * ease
+    polar.current += (targetPolar - polar.current) * ease
+    distance.current += (targetDistance - distance.current) * (1 - Math.exp(-1.7 * dt))
+
+    const sinPolar = Math.sin(polar.current)
+    camera.position.set(
+      distance.current * sinPolar * Math.sin(azimuth.current),
+      distance.current * Math.cos(polar.current),
+      distance.current * sinPolar * Math.cos(azimuth.current),
+    )
+    camera.lookAt(0, 0, 0)
+  })
+
+  return null
+}
+
 function Scene({
   activeSlug,
+  selectedSlug,
   quality,
   onReady,
   projectionsRef,
   scrollProgress,
-  onClearSelection,
 }: {
   activeSlug: string | null
+  selectedSlug: string | null
   quality: GlobeQuality
   onReady?: () => void
   projectionsRef: RefObject<GlobeProjectionMap>
   scrollProgress?: MotionValue<number>
-  onClearSelection?: () => void
 }) {
   const spinRef = useRef<THREE.Group>(null)
   const parallaxRef = useRef<THREE.Group>(null)
   const floatRef = useRef<THREE.Group>(null)
   const cloudNearRef = useRef<THREE.Group>(null)
   const cloudFarRef = useRef<THREE.Group>(null)
+  const activeRouteRef = useRef(0)
+  const spinSpeed = useRef(EARTH_SPIN)
 
-  const interacting = useRef(false)
-  const resumeAt = useRef(0)
-  const lastInteraction = useRef(0)
-  const spinSpeed = useRef(SPIN_SPEED)
-
-  const sunDirection = SUN_POSITION
   const cloudOffset = useMemo(() => ({ value: 0 }), [])
   const glowTexture = useMemo(createGlowTexture, [])
+  const sunLightPosition = useMemo(
+    () => SUN_POSITION.clone().multiplyScalar(9),
+    [],
+  )
 
   useFrame((state, delta) => {
     const dt = Math.min(delta, 0.05)
     const elapsed = state.clock.elapsedTime
-    const now = performance.now()
 
-    // Continuous rotation, paused while the visitor is dragging and eased back in.
-    const targetSpeed = interacting.current || now < resumeAt.current ? 0 : SPIN_SPEED
-    spinSpeed.current = THREE.MathUtils.damp(spinSpeed.current, targetSpeed, 2.4, dt)
+    // The planet keeps turning; when a destination is selected the spin eases
+    // off so the camera can hold it steady in view.
+    const targetSpin = selectedSlug ? 0 : EARTH_SPIN
+    spinSpeed.current = THREE.MathUtils.damp(spinSpeed.current, targetSpin, 2.6, dt)
     if (spinRef.current) {
       spinRef.current.rotation.y += spinSpeed.current * dt
     }
 
-    if (cloudNearRef.current) cloudNearRef.current.rotation.y += CLOUD_DRIFT * dt
-    if (cloudFarRef.current) cloudFarRef.current.rotation.y += CLOUD_DRIFT * 0.55 * dt
+    if (cloudNearRef.current) cloudNearRef.current.rotation.y += CLOUD_NEAR_SPIN * dt
+    if (cloudFarRef.current) cloudFarRef.current.rotation.y += CLOUD_FAR_SPIN * dt
     cloudOffset.value = (cloudNearRef.current?.rotation.y ?? 0) / (Math.PI * 2)
 
     if (floatRef.current) {
-      floatRef.current.position.y = Math.sin(elapsed * 0.5) * 0.024
-      floatRef.current.rotation.z = Math.sin(elapsed * 0.36) * 0.014
+      floatRef.current.position.y = Math.sin(elapsed * 0.48) * 0.022
+      floatRef.current.rotation.z = Math.sin(elapsed * 0.33) * 0.012
     }
 
     if (parallaxRef.current) {
       parallaxRef.current.rotation.x = THREE.MathUtils.damp(
         parallaxRef.current.rotation.x,
-        -state.pointer.y * 0.05,
+        -state.pointer.y * 0.045,
         2.2,
         dt,
       )
       parallaxRef.current.rotation.y = THREE.MathUtils.damp(
         parallaxRef.current.rotation.y,
-        state.pointer.x * 0.07,
+        state.pointer.x * 0.06,
         2.2,
         dt,
       )
-    }
-
-    // Scroll slowly pulls the camera back while the globe stays centred.
-    const camera = state.camera
-    const progress = THREE.MathUtils.clamp(scrollProgress?.get() ?? 0, 0, 1)
-    const desiredDistance = BASE_DISTANCE + progress * 1.8
-    const currentDistance = camera.position.length()
-    if (currentDistance > 0.001) {
-      const nextDistance = THREE.MathUtils.damp(currentDistance, desiredDistance, 2.6, dt)
-      camera.position.multiplyScalar(nextDistance / currentDistance)
-    }
-
-    // Gently level the view again once a manual drag has finished.
-    if (!interacting.current && now - lastInteraction.current > 2400) {
-      const baseHeight = 0.06 * (camera.position.length() / BASE_DISTANCE)
-      camera.position.y = THREE.MathUtils.damp(camera.position.y, baseHeight, 1.5, dt)
     }
   })
 
@@ -1156,26 +1361,42 @@ function Scene({
 
   return (
     <>
+      <ambientLight intensity={0.35} />
+      <directionalLight
+        position={sunLightPosition}
+        intensity={2.2}
+        color="#fff4e2"
+      />
+
       <Starfield count={starCount} />
       <SpaceDust count={dustCount} glowTexture={glowTexture} />
+      <Nebula glowTexture={glowTexture} />
 
       <group ref={parallaxRef}>
-        <BackdropGlow glowTexture={glowTexture} />
-
         <group ref={floatRef}>
           <group rotation={[0, 0, TILT]}>
             <group ref={spinRef} rotation={[0, INITIAL_SPIN, 0]}>
               <Suspense fallback={null}>
                 <GlobeSurface
                   quality={quality}
-                  sunDirection={sunDirection}
+                  sunDirection={SUN_POSITION}
                   cloudOffset={cloudOffset}
                   cloudNearRef={cloudNearRef}
                   cloudFarRef={cloudFarRef}
                   onReady={onReady}
                 />
-                <Routes activeSlug={activeSlug} quality={quality} glowTexture={glowTexture} />
-                <Flight activeSlug={activeSlug} glowTexture={glowTexture} />
+                <Routes
+                  activeSlug={activeSlug}
+                  quality={quality}
+                  glowTexture={glowTexture}
+                  activeRouteRef={activeRouteRef}
+                  scrollProgress={scrollProgress}
+                />
+                <Flights
+                  glowTexture={glowTexture}
+                  activeRouteRef={activeRouteRef}
+                  scrollProgress={scrollProgress}
+                />
               </Suspense>
 
               {GLOBE_DESTINATIONS.map((destination, index) => (
@@ -1196,35 +1417,23 @@ function Scene({
         </group>
       </group>
 
-      <MarkerProjector spinRef={spinRef} projectionsRef={projectionsRef} />
-
-      {quality === 'high' && (
-        <OrbitControls
-          makeDefault
-          enablePan={false}
-          enableZoom={false}
-          enableDamping
-          dampingFactor={0.06}
-          rotateSpeed={0.42}
-          minPolarAngle={Math.PI / 2 - 0.55}
-          maxPolarAngle={Math.PI / 2 + 0.55}
-          onStart={() => {
-            interacting.current = true
-            lastInteraction.current = performance.now()
-          }}
-          onEnd={() => {
-            interacting.current = false
-            lastInteraction.current = performance.now()
-            resumeAt.current = performance.now() + 900
-          }}
-        />
-      )}
+      <MarkerProjector
+        spinRef={spinRef}
+        projectionsRef={projectionsRef}
+        scrollProgress={scrollProgress}
+      />
+      <CameraRig
+        spinRef={spinRef}
+        selectedSlug={selectedSlug}
+        scrollProgress={scrollProgress}
+      />
     </>
   )
 }
 
 export default function GlobeCanvas({
   activeSlug,
+  selectedSlug,
   quality,
   onReady,
   onFail,
@@ -1234,6 +1443,7 @@ export default function GlobeCanvas({
   active: isActive = true,
 }: {
   activeSlug: string | null
+  selectedSlug: string | null
   quality: GlobeQuality
   onReady?: () => void
   onFail?: () => void
@@ -1268,11 +1478,11 @@ export default function GlobeCanvas({
       <Suspense fallback={null}>
         <Scene
           activeSlug={activeSlug}
+          selectedSlug={selectedSlug}
           quality={quality}
           onReady={onReady}
           projectionsRef={projectionsRef}
           scrollProgress={scrollProgress}
-          onClearSelection={onClearSelection}
         />
       </Suspense>
     </Canvas>

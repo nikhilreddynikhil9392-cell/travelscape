@@ -1456,6 +1456,10 @@ export default function GlobeCanvas({
     <Canvas
       dpr={quality === 'high' ? [1, 1.75] : [1, 1.25]}
       frameloop={isActive ? 'always' : 'never'}
+      // The hero scales this stage with a CSS transform on scroll; re-measuring
+      // on scroll would shrink the canvas to the transformed size and leave it
+      // off-centre inside the stage.
+      resize={{ scroll: false }}
       gl={{
         antialias: quality === 'high',
         alpha: true,
@@ -1473,7 +1477,16 @@ export default function GlobeCanvas({
         )
       }}
       onPointerMissed={() => onClearSelection?.()}
-      style={{ background: 'transparent' }}
+      // The additive nebula lifts the whole canvas slightly, so when the hero
+      // scales the stage down on scroll a hard rectangular edge would show.
+      // Feathering the outer ring keeps the space glow seamless at any scale.
+      style={{
+        background: 'transparent',
+        maskImage:
+          'radial-gradient(ellipse 50% 50% at 50% 50%, #000 82%, transparent 100%)',
+        WebkitMaskImage:
+          'radial-gradient(ellipse 50% 50% at 50% 50%, #000 82%, transparent 100%)',
+      }}
     >
       <Suspense fallback={null}>
         <Scene

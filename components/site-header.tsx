@@ -7,10 +7,12 @@ import { usePathname } from 'next/navigation'
 import { useEffect, useState } from 'react'
 import Logo from '@/components/logo'
 import { NAV_LINKS, SITE } from '@/lib/site'
+import { usePrefersReducedMotion } from '@/lib/use-prefers-reduced-motion'
 import { cn } from '@/lib/utils'
 
 export default function SiteHeader() {
   const pathname = usePathname()
+  const reduceMotion = usePrefersReducedMotion()
   const [scrolled, setScrolled] = useState(false)
   const [open, setOpen] = useState(false)
 
@@ -43,7 +45,14 @@ export default function SiteHeader() {
 
   return (
     <>
-      <header
+      <motion.header
+        initial={{ y: -28, opacity: 0 }}
+        animate={{ y: 0, opacity: 1 }}
+        transition={
+          reduceMotion
+            ? { duration: 0 }
+            : { duration: 0.85, ease: [0.22, 1, 0.36, 1] }
+        }
         className={cn(
           'fixed inset-x-0 top-0 z-50 border-b transition-all duration-500',
           scrolled || open
@@ -61,16 +70,20 @@ export default function SiteHeader() {
                 href={link.href}
                 aria-current={isActive(link.href) ? 'page' : undefined}
                 className={cn(
-                  'relative px-4 py-2 text-[13px] font-medium tracking-wide transition-colors duration-300',
+                  'group relative px-4 py-2 text-[13px] font-medium tracking-wide transition-colors duration-300',
                   isActive(link.href)
                     ? 'text-foreground'
                     : 'text-muted-foreground hover:text-foreground',
                 )}
               >
                 {link.label}
+                <span
+                  className="pointer-events-none absolute inset-x-4 -bottom-0.5 h-px origin-left scale-x-0 bg-gradient-to-r from-accent via-foreground/60 to-highlight transition-transform duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:scale-x-100 group-focus-visible:scale-x-100"
+                  aria-hidden="true"
+                />
                 {isActive(link.href) && (
                   <span
-                    className="absolute -bottom-0.5 left-1/2 size-1 -translate-x-1/2 rounded-full bg-highlight"
+                    className="absolute -bottom-1.5 left-1/2 size-1 -translate-x-1/2 rounded-full bg-highlight"
                     aria-hidden="true"
                   />
                 )}
@@ -98,7 +111,7 @@ export default function SiteHeader() {
             </button>
           </div>
         </div>
-      </header>
+      </motion.header>
 
       <AnimatePresence>
         {open && (

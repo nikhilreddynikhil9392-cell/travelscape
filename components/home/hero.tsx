@@ -1,27 +1,31 @@
 'use client'
 
-import { motion, useReducedMotion, useScroll, useTransform } from 'framer-motion'
+import { motion, useScroll, useTransform } from 'framer-motion'
 import { ArrowRight, Compass } from 'lucide-react'
 import Link from 'next/link'
 import { useRef, useState } from 'react'
 import GlobeStage from '@/components/globe/globe-stage'
 import { DESTINATIONS } from '@/lib/destinations'
+import { usePrefersReducedMotion } from '@/lib/use-prefers-reduced-motion'
 import { cn } from '@/lib/utils'
 
 const EASE: [number, number, number, number] = [0.22, 1, 0.36, 1]
 
 export default function Hero() {
   const sectionRef = useRef<HTMLElement>(null)
-  const reduceMotion = useReducedMotion()
-  const [activeSlug, setActiveSlug] = useState<string | null>(null)
+  const reduceMotion = usePrefersReducedMotion()
+  const [highlightSlug, setHighlightSlug] = useState<string | null>(null)
+  const [selectedSlug, setSelectedSlug] = useState<string | null>(null)
+  const [autoSlug, setAutoSlug] = useState<string | null>(null)
+  const activeSlug = highlightSlug ?? selectedSlug ?? autoSlug
 
   const { scrollYProgress } = useScroll({
     target: sectionRef,
     offset: ['start start', 'end start'],
   })
-  const globeY = useTransform(scrollYProgress, [0, 1], [0, 130])
-  const globeScale = useTransform(scrollYProgress, [0, 1], [1, 0.86])
-  const globeOpacity = useTransform(scrollYProgress, [0, 0.9], [1, 0.15])
+  const globeY = useTransform(scrollYProgress, [0, 1], [0, 80])
+  const globeScale = useTransform(scrollYProgress, [0, 1], [1, 0.8])
+  const globeOpacity = useTransform(scrollYProgress, [0, 0.55, 1], [1, 0.85, 0.12])
   const contentY = useTransform(scrollYProgress, [0, 1], [0, -70])
   const contentOpacity = useTransform(scrollYProgress, [0, 0.7], [1, 0])
 
@@ -32,14 +36,13 @@ export default function Hero() {
     : { y: globeY, scale: globeScale, opacity: globeOpacity }
   const contentStyle = reduceMotion ? undefined : { y: contentY, opacity: contentOpacity }
 
-  const enter = (delay: number) =>
-    reduceMotion
-      ? {}
-      : {
-          initial: { opacity: 0, y: 22 },
-          animate: { opacity: 1, y: 0 },
-          transition: { duration: 0.85, delay, ease: EASE },
-        }
+  const enter = (delay: number) => ({
+    initial: { opacity: 0, y: 22 },
+    animate: { opacity: 1, y: 0 },
+    transition: reduceMotion
+      ? { duration: 0 }
+      : { duration: 0.85, delay, ease: EASE },
+  })
 
   return (
     <section
@@ -61,7 +64,15 @@ export default function Hero() {
         className="absolute inset-0 -z-10 lg:left-[15%]"
         aria-hidden="false"
       >
-        <GlobeStage activeSlug={activeSlug} />
+        <GlobeStage
+          activeSlug={activeSlug}
+          highlightSlug={highlightSlug}
+          selectedSlug={selectedSlug}
+          onHighlight={setHighlightSlug}
+          onSelect={setSelectedSlug}
+          onAutoSlug={setAutoSlug}
+          scrollProgress={scrollYProgress}
+        />
       </motion.div>
 
       <div
@@ -69,17 +80,17 @@ export default function Hero() {
         aria-hidden="true"
       />
       <div
-        className="pointer-events-none absolute inset-0 -z-10 bg-gradient-to-r from-background via-background/85 to-background/0 lg:via-background/60"
+        className="pointer-events-none absolute inset-0 -z-10 bg-gradient-to-r from-background via-background/85 to-background/0 lg:from-background/95 lg:via-background/40 lg:to-background/0"
         aria-hidden="true"
       />
       <div
-        className="pointer-events-none absolute inset-x-0 bottom-0 -z-10 h-48 bg-gradient-to-t from-background via-background/70 to-transparent"
+        className="pointer-events-none absolute inset-x-0 bottom-0 -z-10 h-48 bg-gradient-to-t from-background via-background/70 to-transparent lg:via-background/45"
         aria-hidden="true"
       />
 
       <motion.div
         style={contentStyle}
-        className="shell relative z-10 flex min-h-[100svh] flex-col pb-10 pt-32 md:pb-14 lg:pt-36"
+        className="shell pointer-events-none relative z-10 flex min-h-[100svh] flex-col pb-10 pt-32 md:pb-14 lg:pt-36"
       >
         <div className="flex flex-1 flex-col justify-center py-6 md:py-10">
           <motion.p {...enter(0.1)} className="eyebrow">
@@ -103,7 +114,10 @@ export default function Hero() {
             Discover extraordinary destinations. Let us craft your next journey.
           </motion.p>
 
-          <motion.div {...enter(0.46)} className="mt-9 flex flex-wrap items-center gap-3">
+          <motion.div
+            {...enter(0.46)}
+            className="pointer-events-auto mt-9 flex flex-wrap items-center gap-3"
+          >
             <Link href="/destinations" className="btn btn-highlight">
               Explore Destinations
               <ArrowRight className="size-4" />
@@ -144,11 +158,11 @@ export default function Hero() {
               )}
             </p>
             <ul
-              className="mt-3 flex flex-wrap gap-2 lg:justify-end"
-              onMouseLeave={() => setActiveSlug(null)}
+              className="pointer-events-auto mt-3 flex flex-wrap gap-2 lg:justify-end"
+              onMouseLeave={() => setHighlightSlug(null)}
               onBlur={(event) => {
                 if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
-                  setActiveSlug(null)
+                  setHighlightSlug(null)
                 }
               }}
             >
@@ -158,8 +172,8 @@ export default function Hero() {
                   <li key={destination.slug}>
                     <Link
                       href={`/destinations/${destination.slug}`}
-                      onMouseEnter={() => setActiveSlug(destination.slug)}
-                      onFocus={() => setActiveSlug(destination.slug)}
+                      onMouseEnter={() => setHighlightSlug(destination.slug)}
+                      onFocus={() => setHighlightSlug(destination.slug)}
                       className={cn(
                         'inline-flex items-center gap-2 rounded-full border px-3.5 py-1.5 text-xs font-medium backdrop-blur-md transition-all duration-300',
                         isActive

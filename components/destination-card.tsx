@@ -1,6 +1,6 @@
 import { ArrowUpRight } from 'lucide-react'
-import Image from 'next/image'
 import Link from 'next/link'
+import ParallaxImage from '@/components/parallax-image'
 import { formatCoordinates, type Destination } from '@/lib/destinations'
 import { cn } from '@/lib/utils'
 
@@ -19,12 +19,9 @@ export function DestinationTile({
         className,
       )}
     >
-      <Image
+      <ParallaxImage
         src={destination.heroImage}
-        alt=""
-        fill
         sizes="(min-width: 1024px) 45vw, (min-width: 640px) 50vw, 100vw"
-        className="-z-20 object-cover transition-transform duration-[1600ms] ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:scale-[1.06]"
       />
       <div
         className="-z-10 absolute inset-0 bg-gradient-to-t from-background via-background/45 to-background/10"
@@ -78,12 +75,12 @@ export function DestinationCard({ destination }: { destination: Destination }) {
       className="group flex h-full flex-col overflow-hidden rounded-3xl border border-line bg-surface/55 transition-colors duration-500 hover:border-accent/50"
     >
       <div className="relative aspect-[4/3] overflow-hidden">
-        <Image
+        <ParallaxImage
           src={destination.heroImage}
           alt={`${destination.name}: ${destination.tagline}`}
-          fill
           sizes="(min-width: 1024px) 30vw, (min-width: 640px) 45vw, 92vw"
-          className="object-cover transition-transform duration-[1600ms] ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:scale-[1.06]"
+          layerClassName="z-0"
+          strength={18}
         />
         <div
           className="absolute inset-0 bg-gradient-to-t from-background/80 via-background/10 to-transparent"

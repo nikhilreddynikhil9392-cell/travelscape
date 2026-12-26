@@ -1,6 +1,6 @@
 import { ArrowRight, ArrowUpRight } from 'lucide-react'
-import Image from 'next/image'
 import Link from 'next/link'
+import ParallaxImage from '@/components/parallax-image'
 import Reveal from '@/components/reveal'
 import { EXPERIENCES } from '@/lib/experiences'
 
@@ -40,12 +40,10 @@ export default function ExperiencesPreview() {
                 href={`/experiences#${experience.slug}`}
                 className="group relative isolate flex h-full min-h-[400px] flex-col justify-end overflow-hidden rounded-3xl border border-line p-6 sm:p-7"
               >
-                <Image
+                <ParallaxImage
                   src={experience.image}
-                  alt=""
-                  fill
                   sizes="(min-width: 1024px) 30vw, (min-width: 640px) 45vw, 92vw"
-                  className="-z-20 object-cover transition-transform duration-[1600ms] ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:scale-[1.06]"
+                  strength={22}
                 />
                 <div
                   className="-z-10 absolute inset-0 bg-gradient-to-t from-background via-background/55 to-background/10"
